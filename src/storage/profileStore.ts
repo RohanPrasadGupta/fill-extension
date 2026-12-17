@@ -13,7 +13,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   activeProfileId: null,
   overwriteExisting: false,
   highlightFilled: true,
-  showFloatingButton: true,
+  showFloatingButton: false,
   ai: {
     provider: 'local',
     endpoint: 'http://localhost:11434/v1/chat/completions',

@@ -19,7 +19,7 @@ export function PopupApp() {
     activeProfileId: null,
     overwriteExisting: false,
     highlightFilled: true,
-    showFloatingButton: true,
+    showFloatingButton: false,
     ai: {
       provider: 'local',
       endpoint: 'http://localhost:11434/v1/chat/completions',
@@ -182,7 +182,7 @@ export function PopupApp() {
             void handleSettingChange({ showFloatingButton: e.target.checked })
           }
         />
-        Show floating QuickFill bar on forms
+        Show on-page QuickFill &amp; AI buttons
       </label>
 
       <button

@@ -21,9 +21,17 @@ declare global {
 let lastFocusedEditable: HTMLInputElement | HTMLTextAreaElement | null = null;
 let inlineBtnHost: HTMLDivElement | null = null;
 let inlineBtn: HTMLButtonElement | null = null;
+let onPageButtonsEnabled = false;
+
+function unmountOnPageUi() {
+  document.getElementById('quickfill-floating-host')?.remove();
+  if (inlineBtnHost) {
+    inlineBtnHost.style.display = 'none';
+  }
+}
 
 function positionInlineButton(target: HTMLElement) {
-  if (!inlineBtnHost) return;
+  if (!inlineBtnHost || !onPageButtonsEnabled) return;
   const rect = target.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) {
     inlineBtnHost.style.display = 'none';
@@ -406,8 +414,22 @@ if (!window.__quickFillListenerRegistered) {
     const settings = res.quickfill_settings as
       | Partial<ExtensionSettings>
       | undefined;
-    if (settings?.showFloatingButton !== false) {
+    onPageButtonsEnabled = settings?.showFloatingButton === true;
+    if (onPageButtonsEnabled) {
       mountFloatingWidget();
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local' || !changes.quickfill_settings) return;
+    const next = changes.quickfill_settings.newValue as
+      | Partial<ExtensionSettings>
+      | undefined;
+    onPageButtonsEnabled = next?.showFloatingButton === true;
+    if (onPageButtonsEnabled) {
+      mountFloatingWidget();
+    } else {
+      unmountOnPageUi();
     }
   });
 
