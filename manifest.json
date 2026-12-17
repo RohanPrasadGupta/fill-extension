@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "QuickFill — Application Form & File Auto-Filler",
+  "version": "1.0.0",
+  "description": "Local-first Chrome extension to auto-fill job and general application forms, text fields, and resume/cover letter file inputs.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "QuickFill Form Filler"
+  },
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "commands": {
+    "fill-active-page": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+F",
+        "mac": "Command+Shift+F"
+      },
+      "description": "Fill the active page with the selected profile"
+    }
+  }
+}
