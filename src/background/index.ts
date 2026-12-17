@@ -29,6 +29,7 @@ const CONTEXT_MENU_ITEMS: Array<{
 ];
 
 function setupContextMenus() {
+  if (!chrome.contextMenus) return;
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: 'qf-root',
@@ -50,7 +51,7 @@ chrome.runtime.onInstalled.addListener(() => {
   setupContextMenus();
 });
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
   if (!tab?.id) return;
   const item = CONTEXT_MENU_ITEMS.find((m) => m.id === info.menuItemId);
   if (!item) return;
@@ -210,6 +211,48 @@ chrome.runtime.onMessage.addListener(
     }
   },
 );
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'quickfill-ai') return;
+
+  port.onMessage.addListener(
+    (msg: { type: string; question?: string; pageContext?: string }) => {
+      if (msg.type !== 'AI_ANSWER_QUESTION') return;
+
+      const keepAlive = setInterval(() => {
+        try {
+          port.postMessage({ type: 'PING' });
+        } catch {
+          clearInterval(keepAlive);
+        }
+      }, 15000);
+
+      void (async () => {
+        try {
+          const [profile, settings] = await Promise.all([
+            getActiveProfile(),
+            getSettings(),
+          ]);
+          const answer = await answerQuestionWithAi(
+            msg.question ?? '',
+            msg.pageContext ?? '',
+            profile,
+            settings.ai,
+          );
+          port.postMessage({ type: 'AI_ANSWER_RESULT', answer });
+        } catch (err) {
+          port.postMessage({
+            type: 'AI_ANSWER_RESULT',
+            error:
+              err instanceof Error ? err.message : 'Failed to generate answer',
+          });
+        } finally {
+          clearInterval(keepAlive);
+        }
+      })();
+    },
+  );
+});
 
 chrome.commands.onCommand.addListener((command) => {
   if (command === 'fill-active-page') {

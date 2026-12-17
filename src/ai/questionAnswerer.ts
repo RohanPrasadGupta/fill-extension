@@ -96,5 +96,9 @@ export async function answerQuestionWithAi(
   const raw =
     data.choices?.[0]?.message?.content ?? data.message?.content ?? '';
   // Strip <think>...</think> blocks if a reasoning model like qwen3 emits them
-  return raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!cleaned) {
+    throw new Error('Model returned an empty answer. Try llama3.1:8b or check your model name.');
+  }
+  return cleaned;
 }

@@ -19,8 +19,138 @@ declare global {
 }
 
 let lastFocusedEditable: HTMLInputElement | HTMLTextAreaElement | null = null;
+let inlineBtnHost: HTMLDivElement | null = null;
+let inlineBtn: HTMLButtonElement | null = null;
+
+function positionInlineButton(target: HTMLElement) {
+  if (!inlineBtnHost) return;
+  const rect = target.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) {
+    inlineBtnHost.style.display = 'none';
+    return;
+  }
+  inlineBtnHost.style.display = 'block';
+  inlineBtnHost.style.top = `${Math.max(4, rect.top + 6)}px`;
+  inlineBtnHost.style.left = `${Math.max(4, rect.right - 84)}px`;
+}
+
+function triggerAiAnswerForField(
+  target: HTMLInputElement | HTMLTextAreaElement,
+  onStart: () => void,
+  onDone: (msg: string, isError?: boolean) => void,
+) {
+  const question =
+    getElementLabel(target) ||
+    target.getAttribute('aria-label') ||
+    target.getAttribute('placeholder') ||
+    target.getAttribute('name') ||
+    'Application question';
+
+  const pageContext = (document.body.innerText || '').slice(0, 3000);
+  onStart();
+
+  try {
+    const port = chrome.runtime.connect({ name: 'quickfill-ai' });
+    let settled = false;
+
+    port.onMessage.addListener(
+      (res: { type?: string; answer?: string; error?: string }) => {
+        if (res.type !== 'AI_ANSWER_RESULT') return;
+        settled = true;
+        port.disconnect();
+
+        if (res.error || !res.answer) {
+          onDone(res.error || 'AI returned an empty answer', true);
+          return;
+        }
+        setNativeValue(target, res.answer);
+        target.focus();
+        onDone('AI answer inserted');
+      },
+    );
+
+    port.onDisconnect.addListener(() => {
+      if (!settled) {
+        const errMsg = chrome.runtime.lastError?.message;
+        onDone(
+          errMsg ? `AI error: ${errMsg}` : 'Connection closed before AI finished',
+          true,
+        );
+      }
+    });
+
+    port.postMessage({
+      type: 'AI_ANSWER_QUESTION',
+      question,
+      pageContext,
+    });
+  } catch (err) {
+    onDone(
+      err instanceof Error
+        ? `${err.message} — refresh this page and retry.`
+        : 'Refresh this page and retry.',
+      true,
+    );
+  }
+}
+
+function ensureInlineButton() {
+  if (inlineBtnHost) return;
+  const host = document.createElement('div');
+  host.id = 'quickfill-inline-ai-host';
+  host.style.position = 'fixed';
+  host.style.zIndex = '2147483646';
+  host.style.display = 'none';
+
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = `
+    <style>
+      button {
+        border: 0;
+        border-radius: 6px;
+        padding: 4px 9px;
+        background: #7c3aed;
+        color: #fff;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(124, 58, 237, 0.35);
+        white-space: nowrap;
+      }
+      button:hover:not(:disabled) { background: #6d28d9; }
+      button:disabled { opacity: 0.7; cursor: wait; }
+    </style>
+    <button type="button" id="inlineAiBtn" title="Generate AI answer for this field">AI Fill</button>
+  `;
+
+  const btn = shadow.getElementById('inlineAiBtn') as HTMLButtonElement;
+  // Prevent mousedown from blurring the focused field before click fires
+  btn.addEventListener('mousedown', (e) => e.preventDefault());
+  btn.addEventListener('click', () => {
+    if (!lastFocusedEditable || !document.contains(lastFocusedEditable)) return;
+    triggerAiAnswerForField(
+      lastFocusedEditable,
+      () => {
+        btn.disabled = true;
+        btn.textContent = 'Thinking...';
+      },
+      (msg, isError) => {
+        btn.disabled = false;
+        btn.textContent = isError ? 'Retry AI' : 'AI Fill';
+        if (isError) btn.title = msg;
+      },
+    );
+  });
+
+  document.documentElement.appendChild(host);
+  inlineBtnHost = host;
+  inlineBtn = btn;
+}
 
 function trackFocus() {
+  ensureInlineButton();
+
   document.addEventListener(
     'focusin',
     (e) => {
@@ -33,10 +163,47 @@ function trackFocus() {
           ))
       ) {
         lastFocusedEditable = target;
+        if (inlineBtn) {
+          inlineBtn.disabled = false;
+          inlineBtn.textContent = 'AI Fill';
+        }
+        positionInlineButton(target);
       }
     },
     true,
   );
+
+  document.addEventListener(
+    'focusout',
+    () => {
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (active !== lastFocusedEditable && inlineBtnHost) {
+          inlineBtnHost.style.display = 'none';
+        }
+      }, 150);
+    },
+    true,
+  );
+
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (
+        lastFocusedEditable &&
+        document.activeElement === lastFocusedEditable
+      ) {
+        positionInlineButton(lastFocusedEditable);
+      }
+    },
+    true,
+  );
+
+  window.addEventListener('resize', () => {
+    if (lastFocusedEditable && document.activeElement === lastFocusedEditable) {
+      positionInlineButton(lastFocusedEditable);
+    }
+  });
 }
 
 function mountFloatingWidget() {
@@ -92,20 +259,22 @@ function mountFloatingWidget() {
         right: 0;
         background: #0f172a;
         color: #fff;
-        padding: 6px 10px;
+        padding: 8px 12px;
         border-radius: 8px;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         font-size: 12px;
-        white-space: nowrap;
+        max-width: 340px;
+        white-space: normal;
+        word-break: break-word;
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
         display: none;
       }
     </style>
     <div class="toast" id="toast"></div>
     <div class="bar">
-      <button class="fill" id="fillBtn" title="Fill page with active QuickFill profile">QuickFill</button>
-      <button class="ai" id="aiBtn" title="Generate AI answer for the focused field">AI Answer</button>
-      <button class="close" id="closeBtn" title="Hide on this page">&times;</button>
+      <button type="button" class="fill" id="fillBtn" title="Fill page with active QuickFill profile">QuickFill</button>
+      <button type="button" class="ai" id="aiBtn" title="Generate AI answer for the focused field">AI Answer</button>
+      <button type="button" class="close" id="closeBtn" title="Hide on this page">&times;</button>
     </div>
   `;
 
@@ -114,29 +283,44 @@ function mountFloatingWidget() {
   const aiBtn = shadow.getElementById('aiBtn') as HTMLButtonElement;
   const closeBtn = shadow.getElementById('closeBtn') as HTMLButtonElement;
 
-  function showToast(msg: string) {
+  function showToast(msg: string, duration = 3500) {
     toast.textContent = msg;
     toast.style.display = 'block';
     window.setTimeout(() => {
       toast.style.display = 'none';
-    }, 2800);
+    }, duration);
   }
 
   fillBtn.addEventListener('click', () => {
     fillBtn.disabled = true;
-    chrome.runtime.sendMessage(
-      { type: 'FILL_ACTIVE_TAB' } satisfies ExtensionMessage,
-      (res: FillResult | undefined) => {
-        fillBtn.disabled = false;
-        if (!res || res.error) {
-          showToast(res?.error || 'Fill failed');
-        } else {
-          showToast(
-            `Filled ${res.filledCount} fields, ${res.filesAttachedCount} files`,
-          );
-        }
-      },
-    );
+    try {
+      chrome.runtime.sendMessage(
+        { type: 'FILL_ACTIVE_TAB' } satisfies ExtensionMessage,
+        (res: FillResult | undefined) => {
+          fillBtn.disabled = false;
+          const runtimeErr = chrome.runtime.lastError?.message;
+          if (runtimeErr) {
+            showToast(`QuickFill error: ${runtimeErr}`, 5000);
+            return;
+          }
+          if (!res || res.error) {
+            showToast(res?.error || 'Fill failed', 5000);
+          } else {
+            showToast(
+              `Filled ${res.filledCount} fields, ${res.filesAttachedCount} files`,
+            );
+          }
+        },
+      );
+    } catch (err) {
+      fillBtn.disabled = false;
+      showToast(
+        err instanceof Error
+          ? `${err.message} — refresh this page and retry.`
+          : 'Refresh this page and retry.',
+        5000,
+      );
+    }
   });
 
   aiBtn.addEventListener('click', () => {
@@ -156,24 +340,55 @@ function mountFloatingWidget() {
     aiBtn.disabled = true;
     aiBtn.textContent = 'Thinking...';
 
-    chrome.runtime.sendMessage(
-      {
+    try {
+      const port = chrome.runtime.connect({ name: 'quickfill-ai' });
+      let settled = false;
+
+      port.onMessage.addListener(
+        (res: { type?: string; answer?: string; error?: string }) => {
+          if (res.type !== 'AI_ANSWER_RESULT') return;
+          settled = true;
+          aiBtn.disabled = false;
+          aiBtn.textContent = 'AI Answer';
+          port.disconnect();
+
+          if (res.error || !res.answer) {
+            showToast(res.error || 'AI returned an empty answer', 5000);
+            return;
+          }
+          setNativeValue(target, res.answer);
+          target.focus();
+          showToast('AI answer inserted');
+        },
+      );
+
+      port.onDisconnect.addListener(() => {
+        if (!settled) {
+          aiBtn.disabled = false;
+          aiBtn.textContent = 'AI Answer';
+          const errMsg = chrome.runtime.lastError?.message;
+          showToast(
+            errMsg ? `AI error: ${errMsg}` : 'Connection closed before AI finished',
+            5000,
+          );
+        }
+      });
+
+      port.postMessage({
         type: 'AI_ANSWER_QUESTION',
         question,
         pageContext,
-      } satisfies ExtensionMessage,
-      (res: { answer?: string; error?: string } | undefined) => {
-        aiBtn.disabled = false;
-        aiBtn.textContent = 'AI Answer';
-        if (!res || res.error || !res.answer) {
-          showToast(res?.error || 'AI answer failed');
-          return;
-        }
-        setNativeValue(target, res.answer);
-        target.focus();
-        showToast('AI answer inserted');
-      },
-    );
+      });
+    } catch (err) {
+      aiBtn.disabled = false;
+      aiBtn.textContent = 'AI Answer';
+      showToast(
+        err instanceof Error
+          ? `${err.message} — refresh this page and retry.`
+          : 'Refresh this page and retry.',
+        5000,
+      );
+    }
   });
 
   closeBtn.addEventListener('click', () => {
