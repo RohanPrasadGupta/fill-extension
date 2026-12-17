@@ -1,16 +1,19 @@
 import {
   createEmptyProfile,
+  type ApplicationLogEntry,
   type ExtensionSettings,
   type Profile,
 } from '../types/profile';
 
 const PROFILES_KEY = 'quickfill_profiles';
 const SETTINGS_KEY = 'quickfill_settings';
+const LOGS_KEY = 'quickfill_application_logs';
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
   activeProfileId: null,
   overwriteExisting: false,
   highlightFilled: true,
+  showFloatingButton: true,
   ai: {
     provider: 'local',
     endpoint: 'http://localhost:11434/v1/chat/completions',
@@ -157,4 +160,39 @@ export async function importProfilesJson(rawJson: string): Promise<Profile[]> {
     await updateSettings(parsed.settings);
   }
   return parsed.profiles;
+}
+
+export async function getApplicationLogs(): Promise<ApplicationLogEntry[]> {
+  const result = await chrome.storage.local.get(LOGS_KEY);
+  const logs = result[LOGS_KEY] as ApplicationLogEntry[] | undefined;
+  return Array.isArray(logs) ? logs : [];
+}
+
+export async function addApplicationLog(
+  entry: Omit<ApplicationLogEntry, 'id' | 'timestamp'>,
+): Promise<ApplicationLogEntry[]> {
+  const logs = await getApplicationLogs();
+  const next: ApplicationLogEntry[] = [
+    {
+      ...entry,
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+    },
+    ...logs,
+  ].slice(0, 200);
+  await chrome.storage.local.set({ [LOGS_KEY]: next });
+  return next;
+}
+
+export async function deleteApplicationLog(
+  id: string,
+): Promise<ApplicationLogEntry[]> {
+  const logs = await getApplicationLogs();
+  const next = logs.filter((l) => l.id !== id);
+  await chrome.storage.local.set({ [LOGS_KEY]: next });
+  return next;
+}
+
+export async function clearApplicationLogs(): Promise<void> {
+  await chrome.storage.local.set({ [LOGS_KEY]: [] });
 }

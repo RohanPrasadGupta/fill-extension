@@ -113,7 +113,23 @@ export interface ExtensionSettings {
   activeProfileId: string | null;
   overwriteExisting: boolean;
   highlightFilled: boolean;
+  showFloatingButton: boolean;
   ai: AiConfig;
+}
+
+export interface ApplicationLogEntry {
+  id: string;
+  url: string;
+  pageTitle: string;
+  profileName: string;
+  filledCount: number;
+  filesAttachedCount: number;
+  timestamp: number;
+}
+
+export interface CapturedFieldRule {
+  label: string;
+  value: string;
 }
 
 export interface FillItemReport {
@@ -143,6 +159,18 @@ export type ExtensionMessage =
       files: Partial<Record<FileCategory, SerializedFile>>;
       overwriteExisting: boolean;
       highlightFilled: boolean;
+    }
+  | {
+      type: 'AI_ANSWER_QUESTION';
+      question: string;
+      pageContext: string;
+    }
+  | {
+      type: 'CAPTURE_PAGE_RULES';
+    }
+  | {
+      type: 'INSERT_VALUE_INTO_ACTIVE';
+      value: string;
     };
 
 export function createEmptyProfile(name = 'Default Profile'): Profile {

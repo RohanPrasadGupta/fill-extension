@@ -11,9 +11,12 @@ import {
   saveFile,
 } from '../storage/fileStore';
 import {
+  clearApplicationLogs,
+  deleteApplicationLog,
   deleteProfile,
   duplicateProfile,
   exportProfilesJson,
+  getApplicationLogs,
   getProfiles,
   getSettings,
   importProfilesJson,
@@ -24,6 +27,7 @@ import {
   createEmptyProfile,
   type AiConfig,
   type AiProvider,
+  type ApplicationLogEntry,
   type FileCategory,
   type Profile,
   type StoredFileMeta,
@@ -40,6 +44,7 @@ export function OptionsApp() {
   const [selectedId, setSelectedId] = useState<string>('');
   const [draft, setDraft] = useState<Profile | null>(null);
   const [files, setFiles] = useState<StoredFileMeta[]>([]);
+  const [logs, setLogs] = useState<ApplicationLogEntry[]>([]);
   const [aiConfig, setAiConfig] = useState<AiConfig>({
     provider: 'local',
     endpoint: PROVIDER_DEFAULTS.local.endpoint,
@@ -53,13 +58,16 @@ export function OptionsApp() {
   const [error, setError] = useState<string>('');
 
   async function loadAll(preferredId?: string) {
-    const [loadedProfiles, settings, loadedFiles] = await Promise.all([
-      getProfiles(),
-      getSettings(),
-      listFiles(),
-    ]);
+    const [loadedProfiles, settings, loadedFiles, loadedLogs] =
+      await Promise.all([
+        getProfiles(),
+        getSettings(),
+        listFiles(),
+        getApplicationLogs(),
+      ]);
     setProfiles(loadedProfiles);
     setFiles(loadedFiles);
+    setLogs(loadedLogs);
     setAiConfig(settings.ai);
     const targetId =
       preferredId ?? settings.activeProfileId ?? loadedProfiles[0]?.id ?? '';
@@ -1272,6 +1280,77 @@ export function OptionsApp() {
               </div>
             ))}
           </div>
+        </section>
+
+        <section className="card">
+          <div
+            className="row"
+            style={{ justifyContent: 'space-between', marginBottom: 10 }}
+          >
+            <h2 className="section-title" style={{ margin: 0 }}>
+              Application Tracker ({logs.length})
+            </h2>
+            {logs.length > 0 && (
+              <button
+                className="danger"
+                onClick={() =>
+                  void (async () => {
+                    await clearApplicationLogs();
+                    setLogs([]);
+                  })()
+                }
+              >
+                Clear History
+              </button>
+            )}
+          </div>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Automatically logs forms you fill with QuickFill so you can track
+            where you applied.
+          </p>
+
+          {logs.length === 0 ? (
+            <p className="muted">No applications logged yet.</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {logs.map((entry) => (
+                <div key={entry.id} className="file-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div>
+                      <a
+                        href={entry.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{
+                          color: 'var(--primary)',
+                          fontWeight: 600,
+                          textDecoration: 'none',
+                        }}
+                      >
+                        {entry.pageTitle}
+                      </a>
+                    </div>
+                    <div className="muted">
+                      {new Date(entry.timestamp).toLocaleString()} &middot;{' '}
+                      {entry.profileName} &middot; {entry.filledCount} fields,{' '}
+                      {entry.filesAttachedCount} files
+                    </div>
+                  </div>
+                  <button
+                    className="danger"
+                    onClick={() =>
+                      void (async () => {
+                        const next = await deleteApplicationLog(entry.id);
+                        setLogs(next);
+                      })()
+                    }
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       </main>
     </div>

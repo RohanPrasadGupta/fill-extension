@@ -3,8 +3,10 @@ import {
   getProfiles,
   getSettings,
   updateSettings,
+  upsertProfile,
 } from '../storage/profileStore';
 import type {
+  CapturedFieldRule,
   ExtensionMessage,
   ExtensionSettings,
   FillResult,
@@ -17,6 +19,7 @@ export function PopupApp() {
     activeProfileId: null,
     overwriteExisting: false,
     highlightFilled: true,
+    showFloatingButton: true,
     ai: {
       provider: 'local',
       endpoint: 'http://localhost:11434/v1/chat/completions',
@@ -25,6 +28,8 @@ export function PopupApp() {
     },
   });
   const [filling, setFilling] = useState(false);
+  const [learning, setLearning] = useState(false);
+  const [learnStatus, setLearnStatus] = useState('');
   const [result, setResult] = useState<FillResult | null>(null);
 
   useEffect(() => {
@@ -50,6 +55,7 @@ export function PopupApp() {
   async function handleFill() {
     setFilling(true);
     setResult(null);
+    setLearnStatus('');
     try {
       const msg: ExtensionMessage = {
         type: 'FILL_ACTIVE_TAB',
@@ -69,6 +75,55 @@ export function PopupApp() {
       });
     } finally {
       setFilling(false);
+    }
+  }
+
+  async function handleLearnFromPage() {
+    setLearning(true);
+    setLearnStatus('');
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab?.id) throw new Error('No active tab.');
+      const captured = (await chrome.tabs.sendMessage(tab.id, {
+        type: 'CAPTURE_PAGE_RULES',
+      } satisfies ExtensionMessage)) as CapturedFieldRule[];
+
+      const active = profiles.find((p) => p.id === settings.activeProfileId);
+      if (!active) throw new Error('No active profile.');
+
+      const existingKeys = new Set(
+        active.customFields.map((c) => c.keywords.toLowerCase().trim()),
+      );
+      const newRules = captured
+        .filter((c) => !existingKeys.has(c.label.toLowerCase()))
+        .map((c) => ({
+          id: crypto.randomUUID(),
+          keywords: c.label,
+          value: c.value,
+        }));
+
+      if (newRules.length === 0) {
+        setLearnStatus('No new filled fields found to save.');
+      } else {
+        const updated: Profile = {
+          ...active,
+          customFields: [...active.customFields, ...newRules],
+        };
+        const nextProfiles = await upsertProfile(updated);
+        setProfiles(nextProfiles);
+        setLearnStatus(
+          `Saved ${newRules.length} new custom rule(s) to "${active.name}".`,
+        );
+      }
+    } catch (err) {
+      setLearnStatus(
+        err instanceof Error ? err.message : 'Could not capture fields.',
+      );
+    } finally {
+      setLearning(false);
     }
   }
 
@@ -119,6 +174,17 @@ export function PopupApp() {
         Highlight filled fields
       </label>
 
+      <label className="checkbox-row">
+        <input
+          type="checkbox"
+          checked={settings.showFloatingButton}
+          onChange={(e) =>
+            void handleSettingChange({ showFloatingButton: e.target.checked })
+          }
+        />
+        Show floating QuickFill bar on forms
+      </label>
+
       <button
         className="primary"
         disabled={filling || !settings.activeProfileId}
@@ -126,6 +192,15 @@ export function PopupApp() {
       >
         {filling ? 'Filling...' : 'Fill Current Page'}
       </button>
+
+      <button
+        disabled={learning || !settings.activeProfileId}
+        onClick={() => void handleLearnFromPage()}
+      >
+        {learning ? 'Capturing...' : 'Learn Rules from Page'}
+      </button>
+
+      {learnStatus && <div className="result-box">{learnStatus}</div>}
 
       {result && (
         <div className={`result-box ${result.error ? 'error' : ''}`}>

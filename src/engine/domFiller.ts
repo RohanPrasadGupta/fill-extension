@@ -1,5 +1,6 @@
 import { base64ToFile } from '../storage/fileStore';
 import type {
+  CapturedFieldRule,
   FileCategory,
   FillItemReport,
   FillResult,
@@ -32,7 +33,7 @@ function isVisible(el: HTMLElement): boolean {
   return true;
 }
 
-function getLabelText(el: HTMLElement): string {
+export function getElementLabel(el: HTMLElement): string {
   const parts: string[] = [];
 
   if ('labels' in el) {
@@ -60,7 +61,6 @@ function getLabelText(el: HTMLElement): string {
   }
 
   if (parts.length === 0) {
-    // Fallback: look at previous sibling or parent container's label/legend
     const container = el.closest('div, fieldset, section, li, td');
     const nearbyLabel = container?.querySelector('label, legend');
     if (nearbyLabel?.textContent) {
@@ -71,9 +71,7 @@ function getLabelText(el: HTMLElement): string {
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-function extractSignals(
-  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-): FieldSignals {
+function extractSignals(el: HTMLElement): FieldSignals {
   return {
     tagName: el.tagName.toLowerCase(),
     inputType:
@@ -83,12 +81,12 @@ function extractSignals(
     placeholder: el.getAttribute('placeholder') || '',
     autocomplete: el.getAttribute('autocomplete') || '',
     ariaLabel: el.getAttribute('aria-label') || '',
-    labelText: getLabelText(el),
+    labelText: getElementLabel(el),
     accept: el.getAttribute('accept') || '',
   };
 }
 
-function setNativeValue(
+export function setNativeValue(
   el: HTMLInputElement | HTMLTextAreaElement,
   value: string,
 ): void {
@@ -105,6 +103,23 @@ function setNativeValue(
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   el.dispatchEvent(new Event('blur', { bubbles: true }));
+}
+
+export function insertIntoActiveElement(value: string): boolean {
+  const active = document.activeElement;
+  if (
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement
+  ) {
+    setNativeValue(active, value);
+    return true;
+  }
+  if (active instanceof HTMLElement && active.isContentEditable) {
+    active.textContent = value;
+    active.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+  return false;
 }
 
 function setSelectValue(el: HTMLSelectElement, desired: string): boolean {
@@ -131,6 +146,33 @@ function setSelectValue(el: HTMLSelectElement, desired: string): boolean {
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
+}
+
+function fillAriaCombobox(el: HTMLElement, desired: string): boolean {
+  const target = desired.toLowerCase().trim();
+  if (!target) return false;
+
+  el.focus();
+  el.click();
+
+  if (el instanceof HTMLInputElement) {
+    setNativeValue(el, desired);
+  }
+
+  const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+  const container = listboxId ? document.getElementById(listboxId) : document;
+  const options = Array.from(
+    (container || document).querySelectorAll<HTMLElement>('[role="option"]'),
+  );
+  const match =
+    options.find((opt) => opt.textContent?.toLowerCase().trim() === target) ||
+    options.find((opt) => opt.textContent?.toLowerCase().includes(target));
+
+  if (match) {
+    match.click();
+    return true;
+  }
+  return false;
 }
 
 function attachFileToInput(
@@ -161,25 +203,35 @@ function highlightElement(el: HTMLElement): void {
   }, 1800);
 }
 
-function collectFormElements(
+function collectElements<T extends HTMLElement>(
   root: Document | ShadowRoot,
-): Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement> {
-  const results: Array<
-    HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-  > = [];
-  const elements = root.querySelectorAll<
-    HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-  >('input, textarea, select');
-  results.push(...Array.from(elements));
-
-  // Traverse open shadow roots
+  selector: string,
+): T[] {
+  const results: T[] = Array.from(root.querySelectorAll<T>(selector));
   const allNodes = root.querySelectorAll('*');
   for (const node of Array.from(allNodes)) {
     if (node.shadowRoot) {
-      results.push(...collectFormElements(node.shadowRoot));
+      results.push(...collectElements<T>(node.shadowRoot, selector));
     }
   }
   return results;
+}
+
+function resolveMultiEntryValue(
+  key: string,
+  occurrenceIndex: number,
+  profile: Profile,
+): string | null {
+  const work = profile.workExperiences[occurrenceIndex];
+  const edu = profile.educations[occurrenceIndex];
+
+  if (key === 'professional.currentTitle' && work?.title) return work.title;
+  if (key === 'professional.currentCompany' && work?.company) return work.company;
+  if (key === 'education.school' && edu?.school) return edu.school;
+  if (key === 'education.degree' && edu?.degree) return edu.degree;
+  if (key === 'education.major' && edu?.major) return edu.major;
+  if (key === 'education.gpa' && edu?.gpa) return edu.gpa;
+  return null;
 }
 
 export function fillDocument(
@@ -187,8 +239,11 @@ export function fillDocument(
   files: Partial<Record<FileCategory, SerializedFile>>,
   options: { overwriteExisting: boolean; highlightFilled: boolean },
 ): FillResult {
-  const elements = collectFormElements(document);
+  const elements = collectElements<
+    HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  >(document, 'input, textarea, select');
   const items: FillItemReport[] = [];
+  const keyCounts = new Map<string, number>();
   let filledCount = 0;
   let filesAttachedCount = 0;
   let skippedCount = 0;
@@ -197,7 +252,10 @@ export function fillDocument(
     if (!isVisible(el)) continue;
 
     const signals = extractSignals(el);
-    if (el instanceof HTMLInputElement && SKIPPED_INPUT_TYPES.has(signals.inputType)) {
+    if (
+      el instanceof HTMLInputElement &&
+      SKIPPED_INPUT_TYPES.has(signals.inputType)
+    ) {
       continue;
     }
 
@@ -236,6 +294,28 @@ export function fillDocument(
       el instanceof HTMLInputElement &&
       (signals.inputType === 'radio' || signals.inputType === 'checkbox')
     ) {
+      // Handle "Currently work here" checkbox for workExperiences
+      const lowerLabel = displayLabel.toLowerCase();
+      if (
+        signals.inputType === 'checkbox' &&
+        /currently\s+(work|in\s+this\s+position|employed)/.test(lowerLabel)
+      ) {
+        const idx = keyCounts.get('work.isCurrent') ?? 0;
+        keyCounts.set('work.isCurrent', idx + 1);
+        const work = profile.workExperiences[idx];
+        if (work?.isCurrent && !el.checked) {
+          el.click();
+          filledCount++;
+          items.push({
+            fieldLabel: displayLabel,
+            matchedKey: `workExperiences[${idx}].isCurrent`,
+            kind: 'checkbox',
+          });
+          if (options.highlightFilled) highlightElement(el);
+        }
+        continue;
+      }
+
       const match = matchTextField(signals, profile);
       if (!match) continue;
       const desired = match.value.toLowerCase().trim();
@@ -265,7 +345,12 @@ export function fillDocument(
         skippedCount++;
         continue;
       }
-      if (setSelectValue(el, match.value)) {
+      const occIdx = keyCounts.get(match.key) ?? 0;
+      keyCounts.set(match.key, occIdx + 1);
+      const finalValue =
+        resolveMultiEntryValue(match.key, occIdx, profile) ?? match.value;
+
+      if (setSelectValue(el, finalValue)) {
         filledCount++;
         items.push({
           fieldLabel: displayLabel,
@@ -279,15 +364,57 @@ export function fillDocument(
       continue;
     }
 
-    // Text inputs & textareas
+    // Text inputs & textareas (including start/end date inputs)
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (!options.overwriteExisting && el.value.trim().length > 0) {
         skippedCount++;
         continue;
       }
+
+      // Check for Start Date / End Date fields tied to workExperiences
+      const lower = displayLabel.toLowerCase();
+      if (/\bstart[\s_-]?date\b|\bfrom[\s_-]?date\b/.test(lower)) {
+        const idx = keyCounts.get('work.startDate') ?? 0;
+        keyCounts.set('work.startDate', idx + 1);
+        const startVal = profile.workExperiences[idx]?.startDate;
+        if (startVal) {
+          setNativeValue(el, startVal);
+          filledCount++;
+          items.push({
+            fieldLabel: displayLabel,
+            matchedKey: `workExperiences[${idx}].startDate`,
+            kind: 'text',
+          });
+          if (options.highlightFilled) highlightElement(el);
+          continue;
+        }
+      }
+      if (/\bend[\s_-]?date\b|\bto[\s_-]?date\b/.test(lower)) {
+        const idx = keyCounts.get('work.endDate') ?? 0;
+        keyCounts.set('work.endDate', idx + 1);
+        const work = profile.workExperiences[idx];
+        if (work && !work.isCurrent && work.endDate) {
+          setNativeValue(el, work.endDate);
+          filledCount++;
+          items.push({
+            fieldLabel: displayLabel,
+            matchedKey: `workExperiences[${idx}].endDate`,
+            kind: 'text',
+          });
+          if (options.highlightFilled) highlightElement(el);
+          continue;
+        }
+      }
+
       const match = matchTextField(signals, profile);
       if (!match) continue;
-      setNativeValue(el, match.value);
+
+      const occIdx = keyCounts.get(match.key) ?? 0;
+      keyCounts.set(match.key, occIdx + 1);
+      const finalValue =
+        resolveMultiEntryValue(match.key, occIdx, profile) ?? match.value;
+
+      setNativeValue(el, finalValue);
       filledCount++;
       items.push({
         fieldLabel: displayLabel,
@@ -298,10 +425,82 @@ export function fillDocument(
     }
   }
 
+  // Custom ARIA dropdowns / comboboxes (Greenhouse, Lever, Ashby, Workday)
+  const comboboxes = collectElements<HTMLElement>(
+    document,
+    '[role="combobox"], [aria-haspopup="listbox"]',
+  );
+  for (const combo of comboboxes) {
+    if (!isVisible(combo)) continue;
+    if (combo instanceof HTMLSelectElement) continue;
+    const signals = extractSignals(combo);
+    const match = matchTextField(signals, profile);
+    if (!match) continue;
+    if (fillAriaCombobox(combo, match.value)) {
+      filledCount++;
+      items.push({
+        fieldLabel: signals.labelText || signals.ariaLabel || match.key,
+        matchedKey: match.key,
+        kind: 'select',
+      });
+      if (options.highlightFilled) highlightElement(combo);
+    }
+  }
+
   return {
     filledCount,
     filesAttachedCount,
     skippedCount,
     items,
   };
+}
+
+/**
+ * Captures filled text/textarea/select fields from the current page so the user
+ * can save them as Custom Field Rules ("Learn from Page").
+ */
+export function captureFilledFields(): CapturedFieldRule[] {
+  const elements = collectElements<
+    HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  >(document, 'input, textarea, select');
+  const seen = new Set<string>();
+  const captured: CapturedFieldRule[] = [];
+
+  for (const el of elements) {
+    if (!isVisible(el)) continue;
+    if (
+      el instanceof HTMLInputElement &&
+      (SKIPPED_INPUT_TYPES.has(el.type.toLowerCase()) ||
+        el.type === 'file' ||
+        el.type === 'checkbox' ||
+        el.type === 'radio')
+    ) {
+      continue;
+    }
+
+    const value =
+      el instanceof HTMLSelectElement
+        ? el.options[el.selectedIndex]?.text?.trim() || el.value.trim()
+        : el.value.trim();
+
+    if (!value) continue;
+
+    const label =
+      getElementLabel(el) ||
+      el.getAttribute('aria-label') ||
+      el.getAttribute('placeholder') ||
+      el.getAttribute('name') ||
+      '';
+
+    const cleanLabel = label.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+    if (!cleanLabel || cleanLabel.length > 80) continue;
+
+    const dedupeKey = cleanLabel.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    captured.push({ label: cleanLabel, value });
+  }
+
+  return captured;
 }
