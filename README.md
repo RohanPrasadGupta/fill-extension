@@ -34,6 +34,12 @@ It also includes **CV Drag-and-Drop AI Extraction** and **In-Page AI Question An
 
 ---
 
+<img width="357" height="377" alt="Screenshot 2026-12-18 at 2 12 32 PM" src="https://github.com/user-attachments/assets/c3e86f94-e30c-4b5c-afc3-14164d1c59cc" />
+
+<img width="1164" height="883" alt="Screenshot 2026-12-18 at 2 12 21 PM" src="https://github.com/user-attachments/assets/443bc766-1a3f-405a-b65b-5e0ba6feacae" />
+
+---
+
 ## Project Structure
 
 ```text
